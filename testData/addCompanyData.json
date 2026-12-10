@@ -1,0 +1,16 @@
+{
+  "companyName": "Test Company 99",
+  "companyCode": "TES",
+  "cin": "TEST56789",
+  "startDate": "2026-12-01",
+  "endDate": "2026-12-31",
+  "address": "Pune Office",
+  "state": "Maharashtra",
+  "city": "Pune",
+  "pincode": "411045",
+  "firstName": "Test",
+  "lastName": "User",
+  "designation": "Manager",
+  "mobileNumber": "8308833023",
+  "email": "test@email.com"
+}

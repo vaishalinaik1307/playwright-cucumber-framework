@@ -1,0 +1,6 @@
+{
+  "validSearch": "ABC",
+  "invalidSearch": "XYZ_INVALID",
+  "partialSearch": "Com",
+  "lowerCaseSearch": "abc"
+}
