@@ -12,6 +12,7 @@
   "dependencies": {
     "dotenv": "^18.0.10",
     "fs": "^0.0.1-security",
+    "ollama": "^0.6.4",
     "openai": "^7.71.0"
   }
 }
