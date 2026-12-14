@@ -42,6 +42,13 @@ class LoginPage {
 
         await this.clickLogin();
 
+         // Verify successful login
+        await expect(
+            this.page.locator(".nav-expandSideMenu")
+        ).toBeVisible({ timeout: 10000 });
+
+        console.log("Login successful");
+
     }
 
 }

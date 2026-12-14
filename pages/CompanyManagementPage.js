@@ -54,6 +54,9 @@ class CompanyManagementPage {
 this.searchInput =
 page.locator("#dt-search-0");
 
+
+
+
 this.noRecordsMessage =
 page.getByText("No matching records found");
 
@@ -131,7 +134,7 @@ page.getByRole("button", {
         );
     }
     async enterSearchTerm(searchTerm) {
-     await this.page.pause();
+     //await this.page.pause();
     await this.searchInput.clear();
 
     await this.searchInput.fill(searchTerm);

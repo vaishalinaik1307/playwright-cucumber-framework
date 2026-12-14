@@ -83,7 +83,7 @@ async function () {
 
 });*/
 
-Before({ tags: "@Login" }, async function () {
+/*Before({ tags: "@Login" }, async function () {
 
     const fixtures = require("./fixtures");
 
@@ -94,7 +94,7 @@ Before({ tags: "@Login" }, async function () {
         fixtures.password
     );
 
-});
+});*/
 /*After(async function (scenario) {
 
     if (scenario.result.status === "FAILED") {

@@ -1,25 +1,23 @@
-const { Given } =
-require("@cucumber/cucumber");
-
-const fixtures =
-require("../support/fixtures");
+const { Given } = require("@cucumber/cucumber");
+const fixtures = require("../support/fixtures");
+const { expect } = require("@playwright/test");
 
 Given(
-"User is logged into ETASSR application",
-async function () {
+    "User is logged into ETASSR application",
+    async function () {
 
-    await this.page.goto(
-        fixtures.url
-    );
+        await this.page.goto(fixtures.url);
 
-    await this.loginPage.enterUsername(
-        fixtures.username
-    );
+        await this.loginPage.login(
+            fixtures.username,
+            fixtures.password
+        );
 
-    await this.loginPage.enterPassword(
-        fixtures.password
-    );
+        // Verify successful login
+       /* await expect(
+            this.page.locator(".nav-expandSideMenu")
+        ).toBeVisible({ timeout: 10000 });*/
 
-    await this.loginPage.clickLogin();
-
-});
+        console.log("Login verified successfully");
+    }
+);
