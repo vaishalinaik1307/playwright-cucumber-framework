@@ -51,11 +51,10 @@ class CompanyManagementPage {
             ).filter({
                 hasText: "Company Code"
             });
-this.searchInput =
-page.locator("#dt-search-0");
-
-
-
+          this.searchInput =
+               page.locator("#dt-search-0");
+/*this.searchInput =
+               page.locator("#dt-search");*/
 
 this.noRecordsMessage =
 page.getByText("No matching records found");

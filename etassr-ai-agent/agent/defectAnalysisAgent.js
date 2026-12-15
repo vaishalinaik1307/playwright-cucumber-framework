@@ -4,6 +4,10 @@ const path = require("path");
 
 const ollama = new Ollama();
 
+// ========================================
+// 1. CONFIGURATION
+// ========================================
+
 const projectRoot = path.resolve(__dirname, "../..");
 
 const reportPath = path.join(
@@ -18,7 +22,13 @@ const outputPath = path.join(
     "AI-Defect-Analysis.txt"
 );
 
-// Format timestamp in local timezone
+const MODEL = "llama3.2";
+
+// ========================================
+// 2. HELPER FUNCTIONS
+// ========================================
+
+// Format timestamps in Indian Standard Time
 function timestamp(date = new Date()) {
     return new Intl.DateTimeFormat("en-IN", {
         timeZone: "Asia/Kolkata",
@@ -28,43 +38,147 @@ function timestamp(date = new Date()) {
     }).format(date);
 }
 
-// Preliminary classification based on recorded errors
+// Remove terminal formatting and redact common secrets
+function sanitize(value) {
+    return String(value || "")
+        .replace(/\x1b\[[0-9;]*m/g, "")
+        .replace(
+            /(password|token|authorization|api[_-]?key)\s*[:=]\s*["']?[^\s"',}]+/gi,
+            "$1=[REDACTED]"
+        )
+        .replace(
+            /Bearer\s+[A-Za-z0-9._~+/-]+/gi,
+            "Bearer [REDACTED]"
+        );
+}
+
+// Extract Playwright locator
+function extractLocator(error) {
+    const match = error.match(
+        /waiting for locator\((['"`])(.+?)\1\)/
+    );
+
+    return match ? match[2] : null;
+}
+
+// Extract Playwright operation
+function extractOperation(error) {
+    const match = error.match(
+        /locator\.(click|fill|clear|check|press|waitFor|count):/i
+    );
+
+    return match
+        ? match[1].toLowerCase()
+        : "unknown";
+}
+
+// ========================================
+// 3. RULE-BASED FAILURE CLASSIFICATION
+// ========================================
+
 function classifyFailure(error) {
-    const message = String(error || "").toLowerCase();
+    const message = error.toLowerCase();
 
+    // Automation code or locator ambiguity
     if (
-        message.includes("cannot read properties") ||
-        message.includes("is not a function") ||
+        message.includes("strict mode violation") ||
         message.includes("referenceerror") ||
-        message.includes("strict mode violation")
+        message.includes("is not a function") ||
+        message.includes("cannot read properties")
     ) {
-        return "Automation";
+        return {
+            category: "Automation",
+            confidence: "High",
+            reason: "Automation code or locator ambiguity error"
+        };
     }
 
+    // Explicit connectivity errors
     if (
-        message.includes("expected negative test") ||
-        message.includes("invalid test credentials")
+        message.includes("econnrefused") ||
+        message.includes("enotfound") ||
+        message.includes("net::err_connection_refused") ||
+        message.includes("net::err_name_not_resolved")
     ) {
-        return "Test Data / Expected Failure";
+        return {
+            category: "Environment / Network",
+            confidence: "Medium",
+            reason: "Explicit connectivity error detected"
+        };
     }
 
+    // Application server errors
     if (
         message.includes("http 500") ||
         message.includes("internal server error")
     ) {
-        return "Application (Suspected)";
+        return {
+            category: "Application (Suspected)",
+            confidence: "Medium",
+            reason: "Server-side error reported"
+        };
     }
 
+    // Locator timeouts need further evidence
     if (
-        message.includes("econnrefused") ||
-        message.includes("enotfound") ||
-        message.includes("net::err_")
+        message.includes("locator.") &&
+        message.includes("timeout")
     ) {
-        return "Environment / Network";
+        return {
+            category: "Needs Investigation",
+            confidence: "Low",
+            reason:
+                "Locator timeout detected. Verify locator, DOM and navigation."
+        };
     }
 
-    return "Needs Investigation";
+    return {
+        category: "Needs Investigation",
+        confidence: "Low",
+        reason: "Insufficient evidence to determine the cause"
+    };
 }
+
+// ========================================
+// 4. GROUP COMMON FAILURES
+// ========================================
+
+function groupFailures(failures) {
+    const groups = new Map();
+
+    for (const failure of failures) {
+        const key = JSON.stringify([
+            failure.feature,
+            failure.locator || "no-locator",
+            failure.operation,
+            failure.locator
+                ? "locator-error"
+                : failure.error.split("\n")[0]
+        ]);
+
+        if (!groups.has(key)) {
+            groups.set(key, {
+                feature: failure.feature,
+                locator: failure.locator,
+                operation: failure.operation,
+                classification: failure.classification,
+                scenarios: [],
+                failures: []
+            });
+        }
+
+        const group = groups.get(key);
+
+        group.scenarios.push(failure.scenario);
+        group.failures.push(failure);
+    }
+
+    return Array.from(groups.values());
+}
+
+// ========================================
+// 5. MAIN DEFECT ANALYSIS
+// ========================================
 
 async function defectAnalysis() {
     try {
@@ -72,15 +186,21 @@ async function defectAnalysis() {
 
         console.log("Reading:", reportPath);
 
+        if (!fs.existsSync(reportPath)) {
+            throw new Error(
+                "Cucumber JSON report not found: " + reportPath
+            );
+        }
+
         const report = JSON.parse(
             fs.readFileSync(reportPath, "utf8")
         );
 
         if (!Array.isArray(report)) {
-            throw new Error("Invalid Cucumber JSON report format.");
+            throw new Error("Invalid Cucumber JSON report format");
         }
 
-        const reportModified = fs.statSync(reportPath).mtime;
+        const jsonUpdatedAt = fs.statSync(reportPath).mtime;
 
         let totalScenarios = 0;
         let passedScenarios = 0;
@@ -90,8 +210,13 @@ async function defectAnalysis() {
         let passedSteps = 0;
         let failedSteps = 0;
         let skippedSteps = 0;
+        let otherSteps = 0;
 
         const failures = [];
+
+        // ========================================
+        // 6. READ CUCUMBER EXECUTION RESULTS
+        // ========================================
 
         for (const feature of report) {
             for (const scenario of feature.elements || []) {
@@ -116,42 +241,56 @@ async function defectAnalysis() {
                 let hasFailure = false;
 
                 let allPassed =
-                    allResults.length > 0 &&
-                    steps.length > 0;
+                    steps.length > 0 &&
+                    allResults.length > 0;
 
                 for (const item of allResults) {
                     const status = item.result?.status;
 
-                    if (status === "failed") {
-                        hasFailure = true;
-
-                        const error =
-                            item.result?.error_message ||
-                            "No error details available";
-
-                        failures.push({
-                            feature: feature.name,
-                            scenario: scenario.name,
-                            step: item.name ||
-                                item.keyword ||
-                                "Hook",
-                            error: error,
-                            classification:
-                                classifyFailure(error)
-                        });
-                    }
-
                     if (status !== "passed") {
                         allPassed = false;
                     }
+
+                    if (status === "failed") {
+                        hasFailure = true;
+
+                        const error = sanitize(
+                            item.result?.error_message ||
+                            "No error details available"
+                        );
+
+                        const classification =
+                            classifyFailure(error);
+
+                        failures.push({
+                            feature: sanitize(feature.name),
+                            scenario: sanitize(scenario.name),
+                            step: sanitize(
+                                item.name ||
+                                item.keyword ||
+                                "Hook"
+                            ),
+                            error,
+                            locator: extractLocator(error),
+                            operation: extractOperation(error),
+                            classification
+                        });
+                    }
                 }
 
+                // Count Gherkin steps separately from hooks
                 for (const step of steps) {
                     const status = step.result?.status;
 
-                    if (status === "passed") passedSteps++;
-                    if (status === "failed") failedSteps++;
-                    if (status === "skipped") skippedSteps++;
+                    if (status === "passed") {
+                        passedSteps++;
+                    } else if (status === "failed") {
+                        failedSteps++;
+                    } else if (status === "skipped") {
+                        skippedSteps++;
+                    } else {
+                        otherSteps++;
+                    }
                 }
 
                 if (hasFailure) {
@@ -164,6 +303,10 @@ async function defectAnalysis() {
             }
         }
 
+        // ========================================
+        // 7. EXECUTION SUMMARY
+        // ========================================
+
         const overallStatus =
             totalScenarios > 0 &&
             passedScenarios === totalScenarios
@@ -172,12 +315,14 @@ async function defectAnalysis() {
                     ? "FAILED"
                     : "INCOMPLETE";
 
-        const summary = `
+        const groups = groupFailures(failures);
+
+        let output = `
 ========================================
 AI QA EXECUTION SUMMARY
 ========================================
 
-JSON Last Updated : ${timestamp(reportModified)}
+JSON Last Updated : ${timestamp(jsonUpdatedAt)}
 Analysis Started  : ${timestamp(analysisStarted)}
 
 Total Scenarios   : ${totalScenarios}
@@ -188,17 +333,21 @@ Incomplete        : ${incompleteScenarios}
 Passed Steps      : ${passedSteps}
 Failed Steps      : ${failedSteps}
 Skipped Steps     : ${skippedSteps}
+Other Steps       : ${otherSteps}
 
 Overall Status    : ${overallStatus}
+Common Failure Groups: ${groups.length}
 
 ========================================
 `;
 
-        let analysis = "";
+        // ========================================
+        // 8. HANDLE SUCCESSFUL EXECUTIONS
+        // ========================================
 
         if (failures.length === 0) {
 
-            analysis = `
+            output += `
 DEFECT ANALYSIS
 ========================================
 
@@ -209,108 +358,212 @@ Not applicable. No recorded failures.
 
 Recommendations:
 ${incompleteScenarios > 0
-    ? "Investigate incomplete scenarios and non-passing statuses."
+    ? "Investigate incomplete scenarios and non-passing steps."
     : "No defect-specific corrective actions required."}
+
 `;
 
         } else {
 
-            const failureDetails = failures.map(
-                (failure, index) => `
-Failure ${index + 1}
-Feature: ${failure.feature}
-Scenario: ${failure.scenario}
-Step: ${failure.step}
-Preliminary Classification: ${failure.classification}
-Error:
-${failure.error}
-`
-            ).join("\n");
+            // ========================================
+            // 9. PREPARE GROUPED FAILURE REPORT
+            // ========================================
+
+            output += `
+COMMON FAILURE ANALYSIS
+========================================
+`;
+
+            const groupData = groups.map((group, index) => {
+                const scenarios = [
+                    ...new Set(group.scenarios)
+                ];
+
+                const details = `
+Group ${index + 1}
+----------------------------------------
+
+Feature: ${group.feature}
+Affected Scenarios: ${scenarios.length}
+
+Locator: ${group.locator || "Not available"}
+Operation: ${group.operation}
+
+Rule-Based Classification:
+${group.classification.category}
+
+Classification Confidence:
+${group.classification.confidence}
+
+Evidence-Based Reason:
+${group.classification.reason}
+
+Affected Scenarios:
+${scenarios.map(s => "- " + s).join("\n")}
+
+Sample Error:
+${group.failures[0].error}
+
+`;
+
+                output += details;
+
+                return {
+                    groupId: index + 1,
+                    feature: group.feature,
+                    scenarios,
+                    locator: group.locator,
+                    operation: group.operation,
+                    classification: group.classification,
+                    sampleError: group.failures[0].error
+                };
+            });
+
+            // ========================================
+            // 10. OLLAMA ROOT CAUSE ANALYSIS
+            // ========================================
+
+            console.log(
+                `Found ${groups.length} common failure group(s).`
+            );
 
             console.log("Analyzing failures using Ollama...");
 
             const response = await ollama.chat({
-                model: "llama3.2",
+                model: MODEL,
                 messages: [
                     {
                         role: "system",
                         content: `
-You are a senior QA defect analysis assistant.
+You are a senior Playwright and Cucumber QA
+failure-triage assistant.
 
-Analyze the supplied Playwright Cucumber failures.
+Your responsibility is to explain failures
+using only the evidence provided.
 
-For each failure provide:
+IMPORTANT CLASSIFICATION RULES:
 
-1. Failed scenario
-2. Failed step
-3. Failure classification
-4. Evidence from the error
-5. Possible root cause
-6. Recommended corrective action
+1. The rule-based classification supplied by
+   JavaScript is authoritative for the report.
 
-Classification categories:
-- Automation
-- Application (Suspected)
-- Environment / Network
-- Test Data / Expected Failure
-- Needs Investigation
+2. Do not override the rule-based classification.
 
-Rules:
-- Use the preliminary classification as a hint,
-  not as confirmed truth.
-- Do not invent application defects.
-- Do not treat skipped steps as failures.
-- Distinguish confirmed evidence from hypotheses.
-- A locator timeout alone does not prove
-  an automation defect.
-- If the cause is unclear, classify it as
-  Needs Investigation.
-- Never reproduce credentials or tokens.
-- Keep recommendations specific and concise.
+3. You may suggest possible causes, but clearly
+   label them as hypotheses.
+
+4. A Playwright locator timeout does NOT prove
+   a network or environment failure.
+
+5. Classify network problems only when explicit
+   connectivity evidence exists, such as:
+   - ECONNREFUSED
+   - ENOTFOUND
+   - net::ERR_CONNECTION_REFUSED
+   - net::ERR_NAME_NOT_RESOLVED
+
+6. For locator timeouts, investigate:
+   - Incorrect locator
+   - Changed DOM structure
+   - Incorrect page navigation
+   - Element not rendered
+   - Authentication failure
+
+7. If multiple scenarios fail using the same
+   locator, identify a possible shared issue.
+
+8. Do not invent application defects,
+   database failures or network problems.
+
+9. Do not recommend increasing timeouts
+   unless evidence shows slow element rendering.
+
+10. Do not treat skipped steps as failures.
+
+11. If evidence is insufficient, state:
+    Root cause not confirmed.
+
+12. Never reproduce passwords, tokens,
+    credentials or other sensitive information.
+
+For EACH failure group provide:
+
+1. Confirmed Classification
+   (copy the supplied rule-based category)
+
+2. Classification Confidence
+   (copy the supplied confidence)
+
+3. Confirmed Evidence
+
+4. Possible Root Cause
+
+5. Recommended Corrective Actions
+
+6. Additional Evidence Required
+
+Keep the analysis concise, technical
+and actionable.
+
+Do not change the supplied classification.
 `
                     },
                     {
                         role: "user",
-                        content: failureDetails
+                        content: JSON.stringify(groupData, null, 2)
                     }
                 ]
             });
 
-            analysis = `
-FAILURE CLASSIFICATION
+            // The authoritative classification remains
+            // in the JavaScript-generated section.
+            // Ollama provides supplementary analysis only.
+
+            output += `
+AI ROOT CAUSE INVESTIGATION
 ========================================
 
-${failureDetails}
+The classifications above are determined
+by rule-based JavaScript logic.
 
-AI ROOT CAUSE ANALYSIS
-========================================
+The following AI analysis provides hypotheses
+and investigation recommendations only.
 
-${response.message.content}
+${sanitize(response.message.content)}
+
 `;
         }
 
-        const completedAt = new Date();
+        // ========================================
+        // 11. ADD COMPLETION TIMESTAMP
+        // ========================================
 
-        const finalReport = summary +
-            analysis +
-            `
+        output += `
 ========================================
-Analysis Completed: ${timestamp(completedAt)}
+Analysis Completed: ${timestamp()}
 ========================================
 `;
 
-        fs.mkdirSync(path.dirname(outputPath), {
-            recursive: true
-        });
+        // ========================================
+        // 12. SAVE REPORT
+        // ========================================
+
+        fs.mkdirSync(
+            path.dirname(outputPath),
+            { recursive: true }
+        );
 
         fs.writeFileSync(
             outputPath,
-            finalReport,
+            output,
             "utf8"
         );
 
-        console.log(finalReport);
-        console.log("Report saved to:", outputPath);
+        console.log(output);
+
+        console.log(
+            "Report saved to:",
+            outputPath
+        );
 
     } catch (error) {
         console.error(
@@ -322,4 +575,5 @@ Analysis Completed: ${timestamp(completedAt)}
     }
 }
 
+// Execute the agent
 defectAnalysis();
